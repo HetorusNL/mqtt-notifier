@@ -24,8 +24,10 @@
     .rule-gif .fields { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
     .rule-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
     .toolbar { display: flex; gap: 8px; align-items: center; margin-top: 20px; flex-wrap: wrap; }
-    #saved, #backupMsg { color: var(--ok); }
-    #saved.error, #backupMsg.error { color: var(--err); }
+    .key { display: flex; gap: 6px; }
+    .key input { flex: 1; min-width: 0; }
+    #saved, #backupMsg, #keyMsg { color: var(--ok); }
+    #saved.error, #backupMsg.error, #keyMsg.error { color: var(--err); }
     @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -42,6 +44,15 @@
     <label>Username <input id="username" type="text" autocomplete="off"></label>
     <label>Password <input id="password" type="password" autocomplete="new-password"></label>
     <label>Client ID <input id="clientId" type="text" placeholder="random if empty"></label>
+  </div>
+
+  <h2>Encryption</h2>
+  <div class="grid">
+    <label class="wide">Encryption key
+      <span class="key"><input id="encryptionKey" type="password" autocomplete="new-password" placeholder="empty = messages are sent unencrypted"><button id="showKey" type="button">Show</button><button id="generateKey" type="button">Generate</button><button id="copyKey" type="button">Copy</button></span>
+      <small>With a key set, everything you send is encrypted, and only people with the same key can read it. Topic names stay visible. Share the key privately, not over MQTT. <span id="keyMsg"></span></small>
+    </label>
+    <label class="check wide"><input id="requireEncrypted" type="checkbox"> Only accept encrypted messages (ignores all unencrypted messages, for example from machines)</label>
   </div>
 
   <h2>Behavior</h2>
@@ -78,9 +89,10 @@
     <button id="import">Import settings…</button>
     <input id="importFile" type="file" accept=".json,application/json" hidden>
     <label class="check"><input id="exportPassword" type="checkbox"> Include password in export</label>
+    <label class="check"><input id="exportKey" type="checkbox"> Include encryption key in export</label>
     <span id="backupMsg"></span>
   </div>
-  <small>Exports the settings as currently shown on this page (including GIFs) to a JSON file. Importing replaces all settings; if the file has no password, the current password is kept.</small>
+  <small>Exports the settings as currently shown on this page (including GIFs) to a JSON file. Importing replaces all settings; if the file has no password or encryption key, the current one is kept.</small>
 
   <template id="ruleTemplate">
     <div class="rule">

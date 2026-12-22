@@ -30,6 +30,7 @@ The single `manifest.json` serves both browsers, so each one logs a harmless war
 ## Configure
 
 - **WebSocket URL** — e.g. `wss://broker.example.com:8884/mqtt` or `ws://192.168.1.10:9001`.
+- **Encryption key** — optional shared key; see [Encryption](#encryption).
 - **Rules** — topic filter (`+`/`#` wildcards), a **type**, title template (`{topic}`, `{type}`, `{message}`, `{payload}` = raw) and a GIF (URL or uploaded file). First matching rule wins.
 - **Silent** on a rule — matching messages don't open the alert window; only a system notification without sound appears (see [Pausing and silent rules](#pausing-and-silent-rules)).
 - **Save & test** on a rule fires a fake alert for that rule.
@@ -73,6 +74,23 @@ Under the hood the alert carries an `id` and a `replyTo` topic (`mqtt-notifier/r
 ```
 
 Only `replyTo` topics under `mqtt-notifier/replies/` are accepted, so a crafted alert can't make receivers publish to other topics.
+
+## Encryption
+
+`wss://` only protects the connection to the broker: the broker and anyone else subscribed to a topic can still read the messages. To prevent that, press **Generate** under **Encryption** in the settings, save, and give everyone the same key (**Copy**) through a private channel, not over MQTT. One key is used for all topics.
+
+- With a key set, everything the extension sends is encrypted: type, message text and "I'm in" replies, including usernames. Everyone needs a version with encryption support and the same key.
+- Unencrypted messages are still accepted, so machines and `mosquitto_pub` keep working. Tick **Only accept encrypted messages** to ignore them.
+- Messages that can't be decrypted never show an alert or notification; they are only logged in the console of the extension's background page.
+- Topic names, message sizes, timing and the broker login are not hidden. Anyone with the key can read and send messages, so generate a new key if it leaks.
+- Encrypted messages older than 5 minutes and repeats are ignored, so a recorded message can't be sent again. The computers' clocks must therefore be right to within 5 minutes.
+- The key is stored unencrypted in the browser, like the password, and left out of exports unless you choose to include it.
+
+Messages are encrypted with AES-256-GCM (Web Crypto). The key is 32 random bytes in base64, the topic is the additional authenticated data, and `data` is the ciphertext followed by the 16-byte tag. The plaintext is the normal message plus `sentAt` (milliseconds since 1970):
+
+```json
+{"enc": "A256GCM", "iv": "<12 bytes, base64>", "data": "<base64>"}
+```
 
 ## Pausing and silent rules
 

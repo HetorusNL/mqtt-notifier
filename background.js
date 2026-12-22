@@ -14,6 +14,8 @@ const DEFAULT_CONFIG = {
   username: '',
   password: '',
   clientId: '',
+  encryptionKey: '',
+  requireEncrypted: false,
   ignoreRetained: true,
   showNotification: true,
   showPopup: true,
@@ -30,10 +32,15 @@ const isFirefox = navigator.userAgent.includes('Firefox');
 const REPLY_PREFIX = 'mqtt-notifier/replies/';
 const REPLY_WINDOW_MS = 60000;
 
+// Encrypted messages older than this (or this far in the future) are dropped, and so are repeats within it, so a
+// recorded message can't be replayed. Also the clock difference allowed between sender and receiver.
+const MAX_MESSAGE_AGE_MS = 5 * 60000;
+
 let client = null;
 let connectSeq = 0;
 let popupTask = Promise.resolve();
 let sentTask = Promise.resolve();
+let messageTask = Promise.resolve();
 
 async function getConfig() {
   const { config } = await chrome.storage.local.get('config');
@@ -112,15 +119,105 @@ function onMessage(cfg, topic, payload, packet) {
   // Retained messages arrive on every (re)connect; alerting on them would repeat old alarms.
   if (packet.retain && cfg.ignoreRetained) return;
 
-  const raw = payload.toString();
+  // Decrypting is asynchronous; serialized so messages keep their order and a repeat can't slip past the replay check.
+  messageTask = messageTask.then(() => handleMessage(cfg, topic, payload.toString()))
+    .catch((err) => console.error('Handling a message failed', err));
+  return messageTask;
+}
+
+async function handleMessage(cfg, topic, received) {
+  let raw = received;
+  const envelope = parseEnvelope(received);
+  if (envelope) {
+    try {
+      raw = await decryptMessage(cfg.encryptionKey, topic, envelope);
+    } catch (err) {
+      // console.info, because Chrome lists warnings and errors on the extensions page as extension errors.
+      console.info(`Ignored an encrypted message on "${topic}": ${err.message}`);
+      return;
+    }
+  } else if (cfg.requireEncrypted) {
+    console.info(`Ignored an unencrypted message on "${topic}": only encrypted messages are accepted.`);
+    return;
+  }
+
   // Replies are silent: they only update the organizer's overview, even if a rule's filter (e.g. "#") covers them.
   if (topic.startsWith(REPLY_PREFIX)) {
-    onReply(topic, raw);
+    await onReply(topic, raw);
     return;
   }
   const msg = parsePayload(raw);
   const rule = cfg.rules.find((r) => topicMatches(r.topic.trim(), topic) && ruleMatches(r.match, msg));
-  if (rule) showAlert(cfg, rule, topic, msg);
+  if (rule) await showAlert(cfg, rule, topic, msg);
+}
+
+// Encrypted messages are JSON: {"enc": "A256GCM", "iv": "<base64>", "data": "<base64>"}.
+function parseEnvelope(raw) {
+  try {
+    const data = JSON.parse(raw);
+    if (typeof data?.enc === 'string' && typeof data.iv === 'string' && typeof data.data === 'string') return data;
+  } catch {
+    // Not JSON.
+  }
+  return null;
+}
+
+function toBase64(bytes) {
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+function fromBase64(text) {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+}
+
+async function importKey(key) {
+  let bytes;
+  try {
+    bytes = fromBase64(key);
+  } catch {
+    // Reported below.
+  }
+  if (bytes?.length !== 32) throw new Error('The encryption key in the settings is not valid.');
+  return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+// The topic is authenticated along with the message, so an encrypted message can't be copied to another topic.
+function cipherParams(iv, topic) {
+  return { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(topic) };
+}
+
+async function encryptMessage(key, topic, payload) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plain = new TextEncoder().encode(JSON.stringify({ ...payload, sentAt: Date.now() }));
+  const data = await crypto.subtle.encrypt(cipherParams(iv, topic), await importKey(key), plain);
+  return JSON.stringify({ enc: 'A256GCM', iv: toBase64(iv), data: toBase64(new Uint8Array(data)) });
+}
+
+async function decryptMessage(key, topic, { enc, iv, data }) {
+  if (!key) throw new Error('no encryption key is set.');
+  if (enc !== 'A256GCM') throw new Error('unknown encryption method.');
+  const cryptoKey = await importKey(key);
+  let text;
+  try {
+    const plain = await crypto.subtle.decrypt(cipherParams(fromBase64(iv), topic), cryptoKey, fromBase64(data));
+    text = new TextDecoder().decode(plain);
+  } catch {
+    throw new Error('it could not be decrypted (different key, or damaged message).');
+  }
+
+  const now = Date.now();
+  const { sentAt } = JSON.parse(text);
+  if (!(Math.abs(now - sentAt) <= MAX_MESSAGE_AGE_MS)) {
+    throw new Error('it is too old, or the clock of this computer or the sender is wrong.');
+  }
+  // Remembered until the message is too old to be accepted anyway. The IV is unique per message.
+  const { seenMessages = {} } = await chrome.storage.session.get('seenMessages');
+  if (iv in seenMessages) throw new Error('it was already received.');
+  const recent = Object.entries(seenMessages).filter(([, at]) => now - at <= MAX_MESSAGE_AGE_MS);
+  await chrome.storage.session.set({ seenMessages: { ...Object.fromEntries(recent), [iv]: sentAt } });
+  return text;
 }
 
 // Messages in our format are JSON: {"type": "nyan_surf", "message": "text to show"}, plus "id" and "replyTo"
@@ -169,7 +266,7 @@ function onReply(topic, raw) {
     return;
   }
   if (typeof data?.inReplyTo !== 'string') return;
-  updateSent((sent) => {
+  return updateSent((sent) => {
     const alert = sent.find((s) => s.id === data.inReplyTo && s.replyTo === topic);
     if (!alert) return;
     // Keyed per installation, so people sharing one broker account are still counted separately.
@@ -319,8 +416,22 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-function publish(topic, payload) {
-  if (!client?.connected) return Promise.resolve({ ok: false, error: 'Not connected to the broker.' });
+// Everything the extension sends goes through here, so nothing leaves unencrypted once a key is set.
+async function publish(topic, data) {
+  const cfg = await getConfig();
+  let payload;
+  if (cfg.encryptionKey) {
+    try {
+      payload = await encryptMessage(cfg.encryptionKey, topic, data);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  } else if (cfg.requireEncrypted) {
+    return { ok: false, error: 'Only encrypted messages are allowed, but no encryption key is set.' };
+  } else {
+    payload = JSON.stringify(data);
+  }
+  if (!client?.connected) return { ok: false, error: 'Not connected to the broker.' };
 
   // QoS 1 so the callback only fires once the broker has acknowledged the message.
   return new Promise((resolve) => {
@@ -349,7 +460,7 @@ async function sendAlert(topic, type, message) {
   }, REPLY_WINDOW_MS + 1000);
 
   const payload = { ...(type ? { type } : {}), message: message ?? '', id, replyTo };
-  const result = await publish(topic, JSON.stringify(payload));
+  const result = await publish(topic, payload);
   if (!result.ok) {
     c.unsubscribe(replyTo);
     await updateSent((sent) => sent.filter((s) => s.id !== id));
@@ -364,7 +475,7 @@ async function sendImIn(alertId) {
 
   const cfg = await getConfig();
   const reply = { inReplyTo: alertId, from: cfg.username || 'anonymous', client: await getInstanceId() };
-  const result = await publish(lastAlert.replyTo, JSON.stringify(reply));
+  const result = await publish(lastAlert.replyTo, reply);
   if (result.ok) {
     const { lastAlert: current } = await chrome.storage.session.get('lastAlert');
     if (current?.id === alertId) await chrome.storage.session.set({ lastAlert: { ...current, replied: true } });
