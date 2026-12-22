@@ -31,6 +31,7 @@ The single `manifest.json` serves both browsers, so each one logs a harmless war
 
 - **WebSocket URL** — e.g. `wss://broker.example.com:8884/mqtt` or `ws://192.168.1.10:9001`.
 - **Rules** — topic filter (`+`/`#` wildcards), a **type**, title template (`{topic}`, `{type}`, `{message}`, `{payload}` = raw) and a GIF (URL or uploaded file). First matching rule wins.
+- **Silent** on a rule — matching messages don't open the alert window; only a system notification without sound appears (see [Pausing and silent rules](#pausing-and-silent-rules)).
 - **Save & test** on a rule fires a fake alert for that rule.
 
 ## Message format
@@ -73,7 +74,13 @@ Under the hood the alert carries an `id` and a `replyTo` topic (`mqtt-notifier/r
 
 Only `replyTo` topics under `mqtt-notifier/replies/` are accepted, so a crafted alert can't make receivers publish to other topics.
 
-The toolbar badge shows the connection state: empty = connected, `…` = connecting, `off` = offline, `!` = error, `?` = not configured.
+## Pausing and silent rules
+
+To pause, click the toolbar icon, pick a duration (15 minutes to 4 hours) and press **Pause**. Until then every incoming message is silent; **Resume** ends the pause early. A pause survives a browser restart. To make one topic silent permanently, tick **Silent** on its rule in the settings.
+
+A silent message doesn't open the alert window, and its system notification makes no sound (Firefox can't mute notifications, so there the system's own settings decide). Clicking the notification still opens the alert, including the **I'm in** button. Silent messages use the notification even if **Show system notification** is off, so they stay visible.
+
+The toolbar badge shows the connection state: empty = connected, `zZ` = connected but paused, `…` = connecting, `off` = offline, `!` = error, `?` = not configured.
 
 ## Broker requirements
 

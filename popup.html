@@ -26,6 +26,10 @@
     #result.error { color: var(--err); }
     a { color: var(--accent); font-size: 12px; cursor: pointer; }
     #empty p { margin: 0 0 10px; }
+    #pause { display: flex; align-items: center; gap: 8px; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; font-size: 13px; }
+    #pause > span { flex: 1; }
+    #pause select { width: auto; }
+    #pause [hidden] { display: none; }
     #sent { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
     #sent h2 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 6px; text-transform: uppercase; letter-spacing: .04em; }
     #sentList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -61,6 +65,18 @@
   <section id="sent" hidden>
     <h2>Sent</h2>
     <ul id="sentList"></ul>
+  </section>
+
+  <section id="pause">
+    <span id="pauseText">Pause alerts</span>
+    <select id="pauseMinutes" aria-label="Pause duration">
+      <option value="15">15 min</option>
+      <option value="30" selected>30 min</option>
+      <option value="60">1 hour</option>
+      <option value="120">2 hours</option>
+      <option value="240">4 hours</option>
+    </select>
+    <button id="pauseToggle" type="button">Pause</button>
   </section>
 
   <div class="actions" style="margin-top:12px">

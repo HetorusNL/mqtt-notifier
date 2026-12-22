@@ -11,7 +11,7 @@ const DEFAULTS = {
 let rules = [];
 
 function newRule() {
-  return { id: crypto.randomUUID(), topic: '', match: '', title: '', gif: '' };
+  return { id: crypto.randomUUID(), topic: '', match: '', title: '', gif: '', silent: false };
 }
 
 async function load() {
@@ -35,6 +35,9 @@ function renderRules() {
       input(f).value = rule[f];
       input(f).addEventListener('input', () => { rule[f] = input(f).value; });
     }
+
+    input('silent').checked = Boolean(rule.silent);
+    input('silent').addEventListener('change', () => { rule.silent = input('silent').checked; });
 
     // Uploaded files are stored as data URLs; keep those out of the URL box.
     const isUpload = rule.gif.startsWith('data:');
@@ -125,6 +128,7 @@ function parseImport(text) {
     match: String(r?.match ?? ''),
     title: String(r?.title ?? ''),
     gif: String(r?.gif ?? ''),
+    silent: r?.silent === true,
   }));
   return result;
 }

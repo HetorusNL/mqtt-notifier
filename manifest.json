@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MQTT Notifier",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Shows a notification and an animated alert window for matching MQTT messages, and sends MQTT messages from the toolbar.",
   "background": {
     "service_worker": "background.js",

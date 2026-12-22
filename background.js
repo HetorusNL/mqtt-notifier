@@ -40,11 +40,25 @@ async function getConfig() {
   return { ...DEFAULT_CONFIG, ...config };
 }
 
-function setStatus(state, detail = '') {
-  chrome.storage.session.set({ status: { state, detail, at: Date.now() } });
-  const badge = { connected: '', connecting: '…', offline: 'off', error: '!', unconfigured: '?' }[state] ?? '';
+async function setStatus(state, detail = '') {
+  await chrome.storage.session.set({ status: { state, detail, at: Date.now() } });
+  await updateBadge();
+}
+
+async function updateBadge() {
+  const { status } = await chrome.storage.session.get('status');
+  const state = status?.state;
+  // Connection problems take precedence: while disconnected, nothing arrives whether paused or not.
+  const connected = (await isPaused()) ? 'zZ' : '';
+  const badge = { connected, connecting: '…', offline: 'off', error: '!', unconfigured: '?' }[state] ?? '';
   chrome.action.setBadgeText({ text: badge });
   chrome.action.setBadgeBackgroundColor({ color: state === 'error' ? '#c0392b' : '#7f8c8d' });
+}
+
+// Set by the toolbar popup. Kept in local storage, so a pause survives a browser restart.
+async function isPaused() {
+  const { pausedUntil = 0 } = await chrome.storage.local.get('pausedUntil');
+  return Date.now() < pausedUntil;
 }
 
 async function connect() {
@@ -225,17 +239,21 @@ async function showAlert(cfg, rule, topic, msg) {
     },
   });
 
-  if (cfg.showNotification) {
+  // Silent alerts show only a notification without sound: it appears on top without taking focus, which an extension
+  // window can't do. Clicking it still opens the alert.
+  const silent = Boolean(rule.silent) || (await isPaused());
+  // A silent alert that would have opened the window falls back to a notification, so it never goes unseen.
+  if (cfg.showNotification || (silent && cfg.showPopup)) {
     chrome.notifications.create({
       type: 'basic',
       iconUrl: 'icons/icon128.png',
       title,
       message: (msg.message || msg.type || topic).slice(0, 250),
-      // Firefox rejects any option besides type, title, message and iconUrl.
-      ...(isFirefox ? {} : { priority: 2 }),
+      // Firefox rejects any option besides type, title, message and iconUrl, so it can't mute the sound.
+      ...(isFirefox ? {} : { priority: 2, silent }),
     });
   }
-  if (cfg.showPopup) openPopup(cfg);
+  if (cfg.showPopup && !silent) openPopup(cfg);
 }
 
 function openPopup(cfg) {
@@ -292,6 +310,13 @@ chrome.notifications.onClicked.addListener(async (notificationId) => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.config) connect();
+  if (area === 'local' && changes.pausedUntil) {
+    updateBadge();
+    // Only clears the badge; alerts compare against the time themselves.
+    const until = changes.pausedUntil.newValue ?? 0;
+    if (until > Date.now()) chrome.alarms.create('pauseEnd', { when: until });
+    else chrome.alarms.clear('pauseEnd');
+  }
 });
 
 function publish(topic, payload) {
@@ -380,6 +405,7 @@ chrome.alarms.get('watchdog').then((alarm) => {
 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'watchdog' && !client) connect();
+  if (alarm.name === 'pauseEnd') updateBadge();
 });
 
 connect();
