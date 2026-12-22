@@ -55,6 +55,24 @@ mosquitto_pub -h broker.hivemq.com -t machine/alarm -m '{"type":"1337","message"
 
 Click the toolbar icon, pick a rule, type a message and press **Send** (or Ctrl+Enter). The rule's topic and type are sent along automatically, so everyone with the same rule gets the alert with your message. Messages are published with QoS 1, so "Sent" means the broker acknowledged it. Wildcard topics are made concrete: `+` becomes `notifier` (`machine/+/status` → `machine/notifier/status`) and a trailing `/#` is dropped (`fun/#` → `fun`). The popup remembers the last rule and message.
 
+## "I'm in" replies
+
+Alerts sent from the toolbar popup can be answered:
+
+- Receivers get an **I'm in** button in the alert window (click the notification to bring the window to the front). Clicking it silently sends their **broker username** (or `anonymous` when none is set) to the sender. The button is available for 1 minute after the alert arrives.
+- The sender (organizer) sees who is in under **Sent** in the toolbar popup, for 1 minute after sending. Replies don't show a notification or window. The organizer gets no button on their own alert.
+- People sharing one broker account are counted separately per installation (e.g. `shared ×2`).
+- Nothing is stored on the broker: replies that arrive after the minute, or while the sender is offline, are lost.
+
+Under the hood the alert carries an `id` and a `replyTo` topic (`mqtt-notifier/replies/<id>`), which only the sender subscribes to, for that minute:
+
+```json
+{"type": "nyan_surf", "message": "Who's going surfing?", "id": "7f3a…", "replyTo": "mqtt-notifier/replies/7f3a…"}
+{"inReplyTo": "7f3a…", "from": "Bart", "client": "<installation id>"}
+```
+
+Only `replyTo` topics under `mqtt-notifier/replies/` are accepted, so a crafted alert can't make receivers publish to other topics.
+
 The toolbar badge shows the connection state: empty = connected, `…` = connecting, `off` = offline, `!` = error, `?` = not configured.
 
 ## Broker requirements
@@ -72,7 +90,6 @@ If the broker uses `wss://` with a self-signed certificate, the certificate must
 
 - Credentials are stored unencrypted in `chrome.storage.local`. Use a read-only broker account.
 - Retained messages are ignored by default so old alarms don't re-trigger on every reconnect.
-- The alert window opens **without taking focus**, so typing in another program isn't interrupted. Browsers can't show an extension window on top without focusing it, so it opens behind the active window; the system notification (and a flashing taskbar button) tells you it's there. Enable **Focus the alert window when it opens** to bring it to the front instead (Chrome/Edge; Firefox on Windows refuses to take focus from another program and only flashes the taskbar button).
 - A burst of messages reuses the single alert window; it shows the latest message. Hovering it pauses auto-close; `Esc` closes it.
 - The MQTT keepalive is 20 s: Chrome keeps an MV3 service worker alive only while its WebSocket has traffic at least every 30 s. A 1-minute alarm reconnects if the worker was stopped anyway.
 - Firefox runs the background as an event page that unloads after 30 s without extension API calls; WebSocket traffic doesn't count there. A `runtime.getPlatformInfo()` call every 20 s keeps it loaded.

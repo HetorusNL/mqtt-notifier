@@ -75,6 +75,45 @@ async function send(e) {
   el('send').disabled = false;
 }
 
+// Must match REPLY_WINDOW_MS in background.js.
+const REPLY_WINDOW_MS = 60000;
+let sent = [];
+
+async function loadSent() {
+  ({ sent = [] } = await chrome.storage.session.get('sent'));
+  renderSent();
+}
+
+// The organizer's overview: alerts sent in the last minute and who is in, newest first.
+function renderSent() {
+  const active = sent.filter((s) => Date.now() - s.at < REPLY_WINDOW_MS).sort((a, b) => b.at - a.at);
+  el('sent').hidden = !active.length;
+  el('sentList').replaceChildren(...active.map((s) => {
+    const names = Object.values(s.replies ?? {});
+    const counts = new Map();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const who = [...counts].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(' · ');
+    const secondsLeft = Math.ceil((s.at + REPLY_WINDOW_MS - Date.now()) / 1000);
+
+    const item = document.createElement('li');
+    const head = document.createElement('div');
+    head.className = 'sent-head';
+    const text = document.createElement('span');
+    text.className = 'sent-text';
+    text.textContent = s.message || s.type || s.topic;
+    text.title = text.textContent;
+    const count = document.createElement('span');
+    count.className = 'sent-count';
+    count.textContent = `${names.length} in`;
+    head.append(text, count);
+    const meta = document.createElement('div');
+    meta.className = 'sent-meta';
+    meta.textContent = `${who || 'No replies yet'} · ${secondsLeft} s left`;
+    item.append(head, meta);
+    return item;
+  }));
+}
+
 async function showStatus() {
   const { status } = await chrome.storage.session.get('status');
   el('status').dataset.state = status?.state ?? '';
@@ -94,7 +133,13 @@ el('settings').addEventListener('click', () => {
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session' && changes.status) showStatus();
+  if (area === 'session' && changes.sent) {
+    sent = changes.sent.newValue ?? [];
+    renderSent();
+  }
 });
+setInterval(renderSent, 1000);
 
 showStatus();
+loadSent();
 init();
