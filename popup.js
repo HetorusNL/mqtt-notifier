@@ -114,6 +114,35 @@ function renderSent() {
   }));
 }
 
+let pausedUntil = 0;
+
+async function loadPause() {
+  const stored = await chrome.storage.local.get(['pausedUntil', 'pauseMinutes']);
+  pausedUntil = stored.pausedUntil ?? 0;
+  if (stored.pauseMinutes) el('pauseMinutes').value = stored.pauseMinutes;
+  renderPause();
+}
+
+function renderPause() {
+  const paused = Date.now() < pausedUntil;
+  const time = new Date(pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  el('pauseText').textContent = paused ? `Paused until ${time}` : 'Pause alerts';
+  el('pauseMinutes').hidden = paused;
+  el('pauseToggle').textContent = paused ? 'Resume' : 'Pause';
+}
+
+function togglePause() {
+  if (Date.now() < pausedUntil) {
+    pausedUntil = 0;
+    chrome.storage.local.set({ pausedUntil });
+  } else {
+    const pauseMinutes = Number(el('pauseMinutes').value);
+    pausedUntil = Date.now() + pauseMinutes * 60000;
+    chrome.storage.local.set({ pausedUntil, pauseMinutes });
+  }
+  renderPause();
+}
+
 async function showStatus() {
   const { status } = await chrome.storage.session.get('status');
   el('status').dataset.state = status?.state ?? '';
@@ -127,6 +156,7 @@ el('payload').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e);
 });
 el('form').addEventListener('submit', send);
+el('pauseToggle').addEventListener('click', togglePause);
 el('settings').addEventListener('click', () => {
   chrome.runtime.openOptionsPage();
   window.close();
@@ -138,8 +168,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     renderSent();
   }
 });
-setInterval(renderSent, 1000);
+setInterval(() => { renderSent(); renderPause(); }, 1000);
 
 showStatus();
 loadSent();
+loadPause();
 init();

@@ -48,7 +48,7 @@
 <body>
 <main>
   <h1>MQTT Notifier – Privacy Policy</h1>
-  <p class="meta">Effective date: 9 October 2026</p>
+  <p class="meta">Effective date: 22 December 2026</p>
 
   <div class="summary">
     <p><strong>In short:</strong> MQTT Notifier does not collect, sell or share any of your data. Your settings,
@@ -71,6 +71,8 @@
       <tbody>
         <tr><td>Broker WebSocket URL and client ID</td><td>To connect to your MQTT broker.</td></tr>
         <tr><td>Broker username and password (optional)</td><td>To log in to your MQTT broker.</td></tr>
+        <tr><td>Encryption key (optional)</td><td>To encrypt messages you send and decrypt messages you receive.</td></tr>
+        <tr><td>Random installation ID</td><td>To count "I'm in" replies from people who share a broker account separately.</td></tr>
         <tr><td>Rules (topics, types, titles)</td><td>To decide which messages trigger an alert.</td></tr>
         <tr><td>Images / GIFs you upload or link to</td><td>To show in the alert window.</td></tr>
         <tr><td>Display preferences</td><td>Notification, alert window size and auto-close time.</td></tr>
@@ -88,6 +90,10 @@
       to show alerts on your device.</li>
     <li><strong>Messages you send.</strong> When you use the toolbar popup to send a message, the selected rule's topic and type, together with the message text you entered,
       are published to your broker. The last rule and message you used are remembered locally so you can send them again.</li>
+    <li><strong>"I'm in" replies.</strong> When you click "I'm in" on an alert, your broker username (or "anonymous") and the random
+      installation ID are published to your broker, for the sender of that alert.</li>
+    <li><strong>Encryption.</strong> If you set an encryption key, the messages and replies you send are encrypted with it before they leave
+      your browser. Topic names are not encrypted. The key itself is never transmitted.</li>
     <li><strong>Image URLs you enter.</strong> If you link to a GIF or image by URL (instead of uploading a file), your
       browser downloads it from that address when an alert is shown, like any other image on the web.</li>
   </ul>
@@ -117,10 +123,10 @@
   <p>The extension does not request access to websites, tabs or browsing history.</p>
 
   <h2>Security</h2>
-  <p>Your password is stored unencrypted in your browser's local extension storage, which is protected by your
+  <p>Your password and encryption key are stored unencrypted in your browser's local extension storage, which is protected by your
     operating system account. We recommend using a <code>wss://</code> (encrypted) broker URL and a broker account
-    that only has the permissions this extension needs. When you export your settings, the password is left out
-    unless you explicitly choose to include it; keep exported files with a password in a safe place.</p>
+    that only has the permissions this extension needs. When you export your settings, the password and
+    encryption key are left out unless you explicitly choose to include them; keep exported files that contain them in a safe place.</p>
 
   <h2>Retention and deletion</h2>
   <p>Your settings remain on your device until you change them or remove the extension. Removing the extension
