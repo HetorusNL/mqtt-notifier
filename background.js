@@ -17,7 +17,6 @@ const DEFAULT_CONFIG = {
   ignoreRetained: true,
   showNotification: true,
   showPopup: true,
-  focusPopup: false,
   popupSeconds: 15,
   popupWidth: 380,
   popupHeight: 440,
@@ -239,20 +238,17 @@ async function showAlert(cfg, rule, topic, msg) {
   if (cfg.showPopup) openPopup(cfg);
 }
 
-// focus: bring the window to the front. Only done when the user asked for it in the settings, or when they
-// clicked the notification themselves.
-function openPopup(cfg, focus = cfg.focusPopup) {
+function openPopup(cfg) {
   // Serialize so a burst of messages reuses one window instead of opening several.
-  popupTask = popupTask.then(() => openPopupNow(cfg, focus)).catch((err) => console.error('Alert window failed', err));
+  popupTask = popupTask.then(() => openPopupNow(cfg)).catch((err) => console.error('Alert window failed', err));
   return popupTask;
 }
 
-async function openPopupNow(cfg, focus) {
+async function openPopupNow(cfg) {
   const { popupWindowId } = await chrome.storage.session.get('popupWindowId');
   if (popupWindowId != null) {
     try {
-      // The open window already shows the new alert.
-      await chrome.windows.update(popupWindowId, focus ? { focused: true, drawAttention: true } : { drawAttention: true });
+      await chrome.windows.update(popupWindowId, { focused: true, drawAttention: true });
       return;
     } catch {
       // Window was closed; open a new one.
@@ -271,10 +267,7 @@ async function openPopupNow(cfg, focus) {
     // Let the browser choose the position.
   }
 
-  // Unfocused by default, so an alert doesn't take the keyboard away from whatever the user is typing in.
-  const win = await chrome.windows.create({
-    url: 'alert.html', type: 'popup', width, height, left, top, focused: focus,
-  });
+  const win = await chrome.windows.create({ url: 'alert.html', type: 'popup', width, height, left, top, focused: true });
   await chrome.storage.session.set({ popupWindowId: win.id });
 }
 
@@ -294,7 +287,7 @@ chrome.windows.onRemoved.addListener(async (windowId) => {
 
 chrome.notifications.onClicked.addListener(async (notificationId) => {
   chrome.notifications.clear(notificationId);
-  openPopup(await getConfig(), true);
+  openPopup(await getConfig());
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
