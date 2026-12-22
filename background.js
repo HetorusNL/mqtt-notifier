@@ -26,9 +26,15 @@ const DEFAULT_CONFIG = {
 
 const isFirefox = navigator.userAgent.includes('Firefox');
 
+// "I'm in" replies go to a per-alert topic under this prefix, which only the organizer subscribes to,
+// and only for REPLY_WINDOW_MS after sending. Replies outside that window are simply lost.
+const REPLY_PREFIX = 'mqtt-notifier/replies/';
+const REPLY_WINDOW_MS = 60000;
+
 let client = null;
 let connectSeq = 0;
 let popupTask = Promise.resolve();
+let sentTask = Promise.resolve();
 
 async function getConfig() {
   const { config } = await chrome.storage.local.get('config');
@@ -75,8 +81,10 @@ async function connect() {
   });
   client = c;
 
-  c.on('connect', () => {
-    c.subscribe(topics, { qos: 0 }, (err) => {
+  c.on('connect', async () => {
+    // After a reconnect (or a restarted worker), keep listening for replies to alerts still in their window.
+    const replyTopics = (await getSent()).map((s) => s.replyTo);
+    c.subscribe([...topics, ...replyTopics], { qos: 0 }, (err) => {
       if (err) setStatus('error', `Subscribe failed: ${err.message}`);
       else setStatus('connected', `${cfg.brokerUrl}\n${topics.join('\n')}`);
     });
@@ -92,23 +100,77 @@ function onMessage(cfg, topic, payload, packet) {
   if (packet.retain && cfg.ignoreRetained) return;
 
   const raw = payload.toString();
+  // Replies are silent: they only update the organizer's overview, even if a rule's filter (e.g. "#") covers them.
+  if (topic.startsWith(REPLY_PREFIX)) {
+    onReply(topic, raw);
+    return;
+  }
   const msg = parsePayload(raw);
   const rule = cfg.rules.find((r) => topicMatches(r.topic.trim(), topic) && ruleMatches(r.match, msg));
   if (rule) showAlert(cfg, rule, topic, msg);
 }
 
-// Messages in our format are JSON: {"type": "nyan_surf", "message": "text to show"}.
-// Anything else (plain text, other JSON) is treated as a raw message.
+// Messages in our format are JSON: {"type": "nyan_surf", "message": "text to show"}, plus "id" and "replyTo"
+// when sent from the toolbar popup. Anything else (plain text, other JSON) is treated as a raw message.
 function parsePayload(raw) {
   try {
     const data = JSON.parse(raw);
     if (data && typeof data === 'object' && !Array.isArray(data) && ('type' in data || 'message' in data)) {
-      return { structured: true, type: String(data.type ?? ''), message: String(data.message ?? ''), raw };
+      return {
+        structured: true, type: String(data.type ?? ''), message: String(data.message ?? ''), raw,
+        id: typeof data.id === 'string' ? data.id : '',
+        replyTo: validReplyTopic(data.replyTo) ? data.replyTo : '',
+      };
     }
   } catch {
     // Not JSON.
   }
-  return { structured: false, type: '', message: raw, raw };
+  return { structured: false, type: '', message: raw, raw, id: '', replyTo: '' };
+}
+
+// Only our own reply topics are accepted, so a crafted alert can't make receivers publish their
+// username to an arbitrary topic (such as a machine's command topic).
+function validReplyTopic(topic) {
+  return typeof topic === 'string' && topic.startsWith(REPLY_PREFIX) && topic.length <= 200 && !/[+#]/.test(topic);
+}
+
+async function getSent() {
+  const { sent = [] } = await chrome.storage.session.get('sent');
+  return sent.filter((s) => Date.now() - s.at < REPLY_WINDOW_MS);
+}
+
+function updateSent(change) {
+  // Serialized, so a burst of replies doesn't lose updates to concurrent read-modify-writes.
+  sentTask = sentTask.then(async () => {
+    const sent = await getSent();
+    await chrome.storage.session.set({ sent: change(sent) ?? sent });
+  }).catch((err) => console.error('Updating sent alerts failed', err));
+  return sentTask;
+}
+
+function onReply(topic, raw) {
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (typeof data?.inReplyTo !== 'string') return;
+  updateSent((sent) => {
+    const alert = sent.find((s) => s.id === data.inReplyTo && s.replyTo === topic);
+    if (!alert) return;
+    // Keyed per installation, so people sharing one broker account are still counted separately.
+    const name = String(data.from || 'anonymous').slice(0, 100);
+    alert.replies[String(data.client || name).slice(0, 100)] = name;
+  });
+}
+
+async function getInstanceId() {
+  const { instanceId } = await chrome.storage.local.get('instanceId');
+  if (instanceId) return instanceId;
+  const id = crypto.randomUUID();
+  await chrome.storage.local.set({ instanceId: id });
+  return id;
 }
 
 function ruleMatches(pattern, msg) {
@@ -154,9 +216,14 @@ function fillTemplate(template, values) {
 
 async function showAlert(cfg, rule, topic, msg) {
   const title = fillTemplate(rule.title || 'MQTT: {topic}', { topic, type: msg.type, message: msg.message, payload: msg.raw });
+  // The organizer also receives their own alert; it gets no "I'm in" button.
+  const own = Boolean(msg.id) && (await getSent()).some((s) => s.id === msg.id);
   // Only the rule id is stored; the alert window reads the (possibly large) GIF from the config.
   await chrome.storage.session.set({
-    lastAlert: { ruleId: rule.id, title, topic, type: msg.type, message: msg.message, at: Date.now() },
+    lastAlert: {
+      ruleId: rule.id, title, topic, type: msg.type, message: msg.message, at: Date.now(),
+      id: msg.id ?? '', replyTo: msg.replyTo ?? '', own, replied: false,
+    },
   });
 
   if (cfg.showNotification) {
@@ -172,18 +239,20 @@ async function showAlert(cfg, rule, topic, msg) {
   if (cfg.showPopup) openPopup(cfg);
 }
 
-function openPopup(cfg) {
+// focus: bring the window to the front. Only done when the user asked for it in the settings, or when they
+// clicked the notification themselves.
+function openPopup(cfg, focus = cfg.focusPopup) {
   // Serialize so a burst of messages reuses one window instead of opening several.
-  popupTask = popupTask.then(() => openPopupNow(cfg)).catch((err) => console.error('Alert window failed', err));
+  popupTask = popupTask.then(() => openPopupNow(cfg, focus)).catch((err) => console.error('Alert window failed', err));
   return popupTask;
 }
 
-async function openPopupNow(cfg) {
+async function openPopupNow(cfg, focus) {
   const { popupWindowId } = await chrome.storage.session.get('popupWindowId');
   if (popupWindowId != null) {
     try {
-      // The open window already shows the new alert; only bring it forward when the user asked for that.
-      await chrome.windows.update(popupWindowId, cfg.focusPopup ? { focused: true, drawAttention: true } : { drawAttention: true });
+      // The open window already shows the new alert.
+      await chrome.windows.update(popupWindowId, focus ? { focused: true, drawAttention: true } : { drawAttention: true });
       return;
     } catch {
       // Window was closed; open a new one.
@@ -204,7 +273,7 @@ async function openPopupNow(cfg) {
 
   // Unfocused by default, so an alert doesn't take the keyboard away from whatever the user is typing in.
   const win = await chrome.windows.create({
-    url: 'alert.html', type: 'popup', width, height, left, top, focused: cfg.focusPopup,
+    url: 'alert.html', type: 'popup', width, height, left, top, focused: focus,
   });
   await chrome.storage.session.set({ popupWindowId: win.id });
 }
@@ -225,21 +294,19 @@ chrome.windows.onRemoved.addListener(async (windowId) => {
 
 chrome.notifications.onClicked.addListener(async (notificationId) => {
   chrome.notifications.clear(notificationId);
-  openPopup(await getConfig());
+  openPopup(await getConfig(), true);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.config) connect();
 });
 
-function publish(topic, type, message) {
-  if (!topic || /[+#]/.test(topic)) return Promise.resolve({ ok: false, error: 'Topic must not be empty or contain + or #.' });
+function publish(topic, payload) {
   if (!client?.connected) return Promise.resolve({ ok: false, error: 'Not connected to the broker.' });
 
   // QoS 1 so the callback only fires once the broker has acknowledged the message.
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve({ ok: false, error: 'The broker did not acknowledge the message in time.' }), 10000);
-    const payload = JSON.stringify(type ? { type, message: message ?? '' } : { message: message ?? '' });
     client.publish(topic, payload, { qos: 1 }, (err) => {
       clearTimeout(timer);
       resolve(err ? { ok: false, error: err.message } : { ok: true });
@@ -247,19 +314,64 @@ function publish(topic, type, message) {
   });
 }
 
+async function sendAlert(topic, type, message) {
+  if (!topic || /[+#]/.test(topic)) return { ok: false, error: 'Topic must not be empty or contain + or #.' };
+  if (!client?.connected) return { ok: false, error: 'Not connected to the broker.' };
+
+  const id = crypto.randomUUID();
+  const replyTo = REPLY_PREFIX + id;
+  // Recorded and subscribed before publishing, so our own copy of the alert is recognized and no
+  // early reply is missed.
+  await updateSent((sent) => [...sent, { id, replyTo, topic, type, message: message ?? '', at: Date.now(), replies: {} }]);
+  const c = client;
+  c.subscribe(replyTo, { qos: 0 });
+  setTimeout(() => {
+    if (client === c) c.unsubscribe(replyTo);
+    updateSent(() => undefined); // getSent() drops the expired alert
+  }, REPLY_WINDOW_MS + 1000);
+
+  const payload = { ...(type ? { type } : {}), message: message ?? '', id, replyTo };
+  const result = await publish(topic, JSON.stringify(payload));
+  if (!result.ok) {
+    c.unsubscribe(replyTo);
+    await updateSent((sent) => sent.filter((s) => s.id !== id));
+  }
+  return result;
+}
+
+async function sendImIn(alertId) {
+  const { lastAlert } = await chrome.storage.session.get('lastAlert');
+  if (!lastAlert?.replyTo || lastAlert.id !== alertId || lastAlert.own) return { ok: false, error: 'This alert takes no replies.' };
+  if (Date.now() - lastAlert.at > REPLY_WINDOW_MS) return { ok: false, error: 'Too late: replies are only accepted for 1 minute.' };
+
+  const cfg = await getConfig();
+  const reply = { inReplyTo: alertId, from: cfg.username || 'anonymous', client: await getInstanceId() };
+  const result = await publish(lastAlert.replyTo, JSON.stringify(reply));
+  if (result.ok) {
+    const { lastAlert: current } = await chrome.storage.session.get('lastAlert');
+    if (current?.id === alertId) await chrome.storage.session.set({ lastAlert: { ...current, replied: true } });
+  }
+  return result;
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'reconnect') connect();
   if (msg.type === 'test') {
     getConfig().then((cfg) => {
       const rule = cfg.rules.find((r) => r.id === msg.ruleId);
+      if (!rule) return;
       const message = msg.payload ?? 'Test message';
       const test = { structured: true, type: rule.match, message, raw: JSON.stringify({ type: rule.match, message }) };
-      if (rule) showAlert(cfg, rule, rule.topic.replace(/[+#]/g, 'test'), test);
+      showAlert(cfg, rule, rule.topic.replace(/[+#]/g, 'test'), test);
     });
   }
   if (msg.type === 'publish') {
-    publish(msg.topic, msg.msgType, msg.message).then(sendResponse);
+    sendAlert(msg.topic, msg.msgType, msg.message).then(sendResponse);
     // Keeps the response channel open for the async reply (Chrome ignores a returned promise).
+    return true;
+  }
+  if (msg.type === 'imIn') {
+    sendImIn(msg.id).then(sendResponse);
     return true;
   }
 });
